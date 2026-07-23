@@ -124,28 +124,28 @@ namespace ProductManagementApi.Controllers
         }
 
         // Handles HTTP DELETE request to remove an existing product by Id
-        //[HttpDelete("{id:int}")]
-        //public async Task<IActionResult> DeleteProduct(int id)
-        //{
-        //    try
-        //    {
-        //        _logger.LogInformation("HTTP DELETE request received for deleting product with Id {ProductId}.", id);
+        [HttpDelete("{id:int}")]
+        public async Task<IActionResult> DeleteProduct(int id)
+        {
+            try
+            {
+                _logger.LogInformation("HTTP DELETE request received for deleting product with Id {ProductId}.", id);
 
-        //        // Call the service layer to delete the product
-        //        var deleted = await _service.DeleteProductAsync(id);
+                // Call the service layer to delete the product
+                var deleted = await _service.DeleteProductAsync(id);
 
-        //        // Return 404 Not Found if the product does not exist
-        //        if (!deleted)
-        //            return NotFound($"Product with Id {id} not found.");
+                // Return 404 Not Found if the product does not exist
+                if (!deleted)
+                    return NotFound($"Product with Id {id} not found.");
 
-        //        // Return 204 No Content when deletion is successful
-        //        return NoContent();
-        //    }
-        //    catch (Exception ex)
-        //    {
-        //        _logger.LogError(ex, "Error occurred while processing DELETE product request for Id {ProductId}.", id);
-        //        return StatusCode(500, $"An error occurred while deleting product with Id {id}.");
-        //    }
-        //}
+                // Return 204 No Content when deletion is successful
+                return NoContent();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error occurred while processing DELETE product request for Id {ProductId}.", id);
+                return StatusCode(500, $"An error occurred while deleting product with Id {id}.");
+            }
+        }
     }
 }
