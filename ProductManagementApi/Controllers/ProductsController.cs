@@ -11,13 +11,10 @@ namespace ProductManagementApi.Controllers
     [ApiController]
     public class ProductsController : ControllerBase
     {
-        // Service instance used to handle product-related business logic
         private readonly IProductService _service;
 
-        // Logger instance used to log controller-level activities
         private readonly ILogger<ProductsController> _logger;
 
-        // Constructor injection to receive the product service dependency
         public ProductsController(IProductService service, ILogger<ProductsController> logger)
         {
             _service = service;
