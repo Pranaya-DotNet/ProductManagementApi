@@ -52,6 +52,17 @@ namespace ProductManagementApi.Controllers
             _applicationLifetime = applicationLifetime;
         }
 
+
+        [HttpGet("Status")]
+        public IActionResult GetHealthStatus()
+        {
+            return Ok(new
+            {
+                Application = "Product Management API",
+                Status = "Running from the Docker image built by GitHub Actions"
+            });
+        }
+
         // ------------------------------------------------------------
         // General Health Information Endpoint
         // ------------------------------------------------------------
