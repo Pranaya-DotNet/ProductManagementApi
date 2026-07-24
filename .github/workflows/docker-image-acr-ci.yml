@@ -1,0 +1,156 @@
+# Build and push the Docker image to Azure Container Registry
+
+# Name displayed on the GitHub Actions page for this workflow 
+name: Build and Push Docker Image to ACR
+
+# Defines when this workflow should run
+on:
+  # Run automatically whenever code is pushed to the main branch
+  push:
+    branches:
+      - main
+
+  # Also allow the workflow to be started manually from the GitHub Actions page
+  workflow_dispatch:
+
+# Permissions required by this workflow
+permissions:
+  # Allows the workflow to read the source code from the repository
+  contents: read
+
+  # Allows GitHub Actions to request a temporary OIDC token
+  # for secure authentication with Microsoft Azure
+  id-token: write
+
+# Reusable values available to every job and step in this workflow
+env:
+  # Values configured under GitHub repository variables
+
+  # Azure Container Registry resource name
+  # Example: productmanagementacr2026
+  ACR_NAME: ${{ vars.ACR_NAME }}
+
+  # Complete ACR login server address
+  # Example: productmanagementacr2026.azurecr.io
+  ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+
+  # Name of the Docker image repository inside ACR
+  # Example: productmanagementapi
+  IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+
+  # Docker configuration
+  # Location of the Dockerfile in the GitHub repository
+  DOCKERFILE_PATH: ./ProductManagementApi/Dockerfile
+
+  # Folder containing the files Docker can use while building the image
+  DOCKER_CONTEXT: ./ProductManagementApi
+
+jobs:
+  build-and-push:
+    # Job name displayed on the GitHub Actions page
+    name: Build and Push Docker Image
+
+    # Run this job on a temporary GitHub-hosted Ubuntu machine
+    runs-on: ubuntu-latest
+
+    steps:
+      # Step 1: Download the repository source code to the GitHub runner
+      - name: Checkout source code
+        uses: actions/checkout@v6
+
+      # Step 2: Authenticate GitHub Actions with Microsoft Azure
+      # GitHub creates a temporary OIDC token and presents it to Azure.
+      # Azure verifies the OIDC token against the federated credential configured for the
+      # user-assigned managed identity.
+      # After azure/login succeeds, the workflow is authenticated with Azure 
+      # as the user-assigned managed identity.
+      - name: Login to Microsoft Azure using OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Step 3: Request a short-lived access token for ACR using user-assigned managed identity
+      - name: Get temporary ACR access token
+
+        # id Give this step a unique internal identifier.
+        # This id is used by later steps to refer to outputs created by this step.
+        # General syntax:
+        # steps.<step-id>.outputs.<output-name>
+        # In the next step, the token will be accessed as:
+        # steps.acr-token.outputs.token
+        id: acr-token
+
+        # Run the commands below using the Bash command-line shell.
+        shell: bash
+
+        # The run keyword tells GitHub Actions to execute shell commands.
+        # The | symbol allows us to write multiple commands on separate lines.
+        # All the lines in this block run together.
+        run: |
+          # Stop the script when:
+          # - a command fails
+          # - an undefined variable is used
+          # - a command inside a pipeline fails
+          set -euo pipefail
+
+          # Authenticate with ACR using the managed identity and return
+          # a temporary access token
+          # --name: Specifies the Azure Container Registry resource name.
+          # --expose-token: Requests a temporary ACR access token 
+          # --query accessToken: Selects only the accessToken property from the Azure CLI response.
+          # --output tsv: Returns the selected token as plain text without JSON formatting.
+          ACR_TOKEN=$(az acr login \
+            --name "$ACR_NAME" \
+            --expose-token \
+            --output tsv \
+            --query accessToken)
+
+          # Hide the token if it appears in the GitHub Actions logs
+          echo "::add-mask::$ACR_TOKEN"
+
+          # Save the token as an output of this step so the next step can use it
+          echo "token=$ACR_TOKEN" >> "$GITHUB_OUTPUT"
+
+      # Step 4: Sign the Docker client into ACR using the temporary token 
+      # obtained in the previous steps
+      - name: Login to Azure Container Registry
+        uses: docker/login-action@v4
+        with:
+          # ACR server to which Docker will connect
+          registry: ${{ env.ACR_LOGIN_SERVER }}
+
+          # Fixed placeholder username required when using an exposed ACR access token
+          # This is not an actual Azure or ACR username
+          username: 00000000-0000-0000-0000-000000000000
+
+          # Temporary ACR token generated using the managed identity in the previous step
+          # This is not a permanent password
+          password: ${{ steps.acr-token.outputs.token }}
+
+      # Step 5: Configure Docker Buildx, which is used to build and push the image
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Step 6: Build the Docker image and push it to ACR
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v7
+        with:
+          # Folder used as the Docker build context.
+          # Docker can access files only from this folder
+          # and its subfolders during the build.
+          context: ${{ env.DOCKER_CONTEXT }}
+
+          # Dockerfile used to build the ASP.NET Core Web API image
+          file: ${{ env.DOCKERFILE_PATH }}
+
+          # Push the image to ACR after the build succeeds
+          push: true
+
+          # Push the same Docker image with two tags:
+          # 1. latest identifies the newest successful image
+          # 2. github.sha identifies the exact Git commit used to build it
+          tags: |
+            ${{ env.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
