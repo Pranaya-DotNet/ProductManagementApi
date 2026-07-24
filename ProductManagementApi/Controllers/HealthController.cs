@@ -58,7 +58,7 @@ namespace ProductManagementApi.Controllers
         {
             return Ok(new
             {
-                Application = "Product Management API",
+                Application = "Product Management API Docker",
                 Status = "Running from the Docker image built by GitHub Actions"
             });
         }
