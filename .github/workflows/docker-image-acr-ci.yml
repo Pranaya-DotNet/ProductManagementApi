@@ -43,7 +43,7 @@ env:
   DOCKERFILE_PATH: ./ProductManagementApi/Dockerfile
 
   # Folder containing the files Docker can use while building the image
-  DOCKER_CONTEXT: ./ProductManagementApi
+  BUILD_CONTEXT: ./ProductManagementApi
 
 jobs:
   build-and-push:
@@ -140,7 +140,7 @@ jobs:
           # Folder used as the Docker build context.
           # Docker can access files only from this folder
           # and its subfolders during the build.
-          context: ${{ env.DOCKER_CONTEXT }}
+          context: ${{ env.BUILD_CONTEXT }}
 
           # Dockerfile used to build the ASP.NET Core Web API image
           file: ${{ env.DOCKERFILE_PATH }}
