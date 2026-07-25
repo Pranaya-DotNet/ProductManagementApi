@@ -1,0 +1,315 @@
+# Build the ASP.NET Core Web API Docker image,
+# push it to Azure Container Registry,
+# and deploy the Git SHA-tagged image to AKS.
+
+name: Build, Push to ACR, and Deploy to AKS
+
+# ------------------------------------------------------------
+# Workflow triggers
+# ------------------------------------------------------------
+on:
+  # Run automatically when code is pushed to the main branch
+  push:
+    branches:
+      - main
+
+  # Allow the workflow to be started manually
+  workflow_dispatch:
+
+# ------------------------------------------------------------
+# Permissions required by GitHub Actions
+# ------------------------------------------------------------
+permissions:
+  # Allows the workflow to read repository source code
+  contents: read
+
+  # Allows GitHub Actions to request an OIDC token
+  id-token: write
+
+# ------------------------------------------------------------
+# Reusable environment values
+# ------------------------------------------------------------
+env:
+  # Azure Container Registry settings
+  ACR_NAME: ${{ vars.ACR_NAME }}
+  ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+  IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+
+  # Docker build settings
+  DOCKERFILE_PATH: ./ProductManagementApi/Dockerfile
+  BUILD_CONTEXT: ./ProductManagementApi
+
+  # Azure Kubernetes Service settings
+  AKS_RESOURCE_GROUP: ${{ vars.AKS_RESOURCE_GROUP }}
+  AKS_CLUSTER_NAME: ${{ vars.AKS_CLUSTER_NAME }}
+
+  # Kubernetes resource settings
+  K8S_NAMESPACE: ${{ vars.K8S_NAMESPACE }}
+  K8S_DEPLOYMENT_NAME: ${{ vars.K8S_DEPLOYMENT_NAME }}
+  K8S_CONTAINER_NAME: ${{ vars.K8S_CONTAINER_NAME }}
+  K8S_SERVICE_NAME: ${{ vars.K8S_SERVICE_NAME }}
+
+jobs:
+
+  # ==========================================================
+  # JOB 1: BUILD AND PUSH THE DOCKER IMAGE TO ACR
+  # ==========================================================
+  build-and-push:
+    name: Build and Push Docker Image
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # --------------------------------------------------------
+      # Step 1: Download the repository source code
+      # --------------------------------------------------------
+      - name: Checkout source code
+        uses: actions/checkout@v6
+
+      # --------------------------------------------------------
+      # Step 2: Authenticate GitHub Actions with Azure using OIDC
+      # --------------------------------------------------------
+      - name: Login to Microsoft Azure using OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # --------------------------------------------------------
+      # Step 3: Request a temporary ACR access token
+      # --------------------------------------------------------
+      - name: Get temporary ACR access token
+        id: acr-token
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACR_TOKEN=$(az acr login \
+            --name "$ACR_NAME" \
+            --expose-token \
+            --output tsv \
+            --query accessToken)
+
+          # Prevent the token from appearing in workflow logs
+          echo "::add-mask::$ACR_TOKEN"
+
+          # Make the token available to the next step
+          echo "token=$ACR_TOKEN" >> "$GITHUB_OUTPUT"
+
+      # --------------------------------------------------------
+      # Step 4: Authenticate Docker with ACR
+      # --------------------------------------------------------
+      - name: Login to Azure Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.ACR_LOGIN_SERVER }}
+
+          # Placeholder username used with an exposed ACR token
+          username: 00000000-0000-0000-0000-000000000000
+
+          # Temporary token generated in the previous step
+          password: ${{ steps.acr-token.outputs.token }}
+
+      # --------------------------------------------------------
+      # Step 5: Configure Docker Buildx
+      # --------------------------------------------------------
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # --------------------------------------------------------
+      # Step 6: Build and push the image with two tags
+      # --------------------------------------------------------
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ env.BUILD_CONTEXT }}
+          file: ${{ env.DOCKERFILE_PATH }}
+
+          # Push the image after the Docker build succeeds
+          push: true
+
+          # Create two tags for the same image:
+          # latest and the exact Git commit SHA
+          tags: |
+            ${{ env.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+  # ==========================================================
+  # JOB 2: DEPLOY THE IMAGE TO AKS
+  # ==========================================================
+  deploy-to-aks:
+    name: Deploy Docker Image to AKS
+    runs-on: ubuntu-latest
+
+    # Start only when build-and-push completes successfully
+    needs: build-and-push
+
+    steps:
+
+      # --------------------------------------------------------
+      # Step 1: Authenticate with Azure using the same OIDC identity
+      # --------------------------------------------------------
+      - name: Login to Microsoft Azure using OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # --------------------------------------------------------
+      # Step 2: Install kubectl and kubelogin
+      # --------------------------------------------------------
+      - name: Install kubectl and kubelogin
+        shell: bash
+        run: |
+          set -euo pipefail
+          az aks install-cli
+
+      # --------------------------------------------------------
+      # Step 3: Retrieve AKS user credentials
+      # --------------------------------------------------------
+      - name: Get AKS credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          az aks get-credentials \
+            --resource-group "$AKS_RESOURCE_GROUP" \
+            --name "$AKS_CLUSTER_NAME" \
+            --overwrite-existing
+
+      # --------------------------------------------------------
+      # Step 4: Configure kubeconfig to use Azure CLI authentication
+      # --------------------------------------------------------
+      - name: Configure kubelogin
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubelogin convert-kubeconfig -l azurecli
+
+      # --------------------------------------------------------
+      # Step 5: Verify the connection to the AKS cluster
+      # --------------------------------------------------------
+      - name: Verify AKS connection
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl get nodes
+          kubectl get namespace "$K8S_NAMESPACE"
+
+      # --------------------------------------------------------
+      # Step 6: Create the complete image reference
+      # --------------------------------------------------------
+      - name: Display image being deployed
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FULL_IMAGE="$ACR_LOGIN_SERVER/$IMAGE_NAME:${{ github.sha }}"
+
+          echo "Image to deploy:"
+          echo "$FULL_IMAGE"
+
+      # --------------------------------------------------------
+      # Step 7: Update the Kubernetes Deployment image
+      # --------------------------------------------------------
+      - name: Update Kubernetes Deployment image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FULL_IMAGE="$ACR_LOGIN_SERVER/$IMAGE_NAME:${{ github.sha }}"
+
+          kubectl set image \
+            deployment/"$K8S_DEPLOYMENT_NAME" \
+            "$K8S_CONTAINER_NAME"="$FULL_IMAGE" \
+            --namespace "$K8S_NAMESPACE"
+
+      # --------------------------------------------------------
+      # Step 8: Wait for the rolling update to complete
+      # --------------------------------------------------------
+      - name: Wait for deployment rollout
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kubectl rollout status \
+            deployment/"$K8S_DEPLOYMENT_NAME" \
+            --namespace "$K8S_NAMESPACE" \
+            --timeout=5m
+
+      # --------------------------------------------------------
+      # Step 9: Verify the image configured in the Deployment
+      # --------------------------------------------------------
+      - name: Verify deployed image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          EXPECTED_IMAGE="$ACR_LOGIN_SERVER/$IMAGE_NAME:${{ github.sha }}"
+
+          ACTUAL_IMAGE=$(kubectl get deployment \
+            "$K8S_DEPLOYMENT_NAME" \
+            --namespace "$K8S_NAMESPACE" \
+            --output jsonpath='{.spec.template.spec.containers[0].image}')
+
+          echo "Expected image: $EXPECTED_IMAGE"
+          echo "Actual image:   $ACTUAL_IMAGE"
+
+          if [ "$ACTUAL_IMAGE" != "$EXPECTED_IMAGE" ]; then
+            echo "The Deployment is not using the expected Docker image."
+            exit 1
+          fi
+
+          echo "The Deployment is using the expected Docker image."
+
+      # --------------------------------------------------------
+      # Step 10: Verify the Kubernetes Deployment
+      # --------------------------------------------------------
+      - name: Verify Kubernetes Deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kubectl get deployment \
+            "$K8S_DEPLOYMENT_NAME" \
+            --namespace "$K8S_NAMESPACE" \
+            --output wide
+
+      # --------------------------------------------------------
+      # Step 11: Verify the application Pods
+      # --------------------------------------------------------
+      - name: Verify application Pods
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kubectl get pods \
+            --namespace "$K8S_NAMESPACE" \
+            --selector app=productmanagementapi \
+            --show-labels
+
+      # --------------------------------------------------------
+      # Step 12: Verify the ReplicaSets
+      # --------------------------------------------------------
+      - name: Verify ReplicaSets
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kubectl get replicasets \
+            --namespace "$K8S_NAMESPACE"
+
+      # --------------------------------------------------------
+      # Step 13: Verify the LoadBalancer Service
+      # --------------------------------------------------------
+      - name: Verify Kubernetes Service
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kubectl get service \
+            "$K8S_SERVICE_NAME" \
+            --namespace "$K8S_NAMESPACE" \
+            --output wide
